@@ -1,9 +1,3 @@
-/*
- * SPDX-FileCopyrightText: 2010-2022 Espressif Systems (Shanghai) CO LTD
- *
- * SPDX-License-Identifier: CC0-1.0
- */
-
 #include <stdio.h>
 #include <inttypes.h>
 #include "sdkconfig.h"
@@ -16,7 +10,6 @@
 
 #include "driver/gpio.h"
 #include "driver/twai.h"
-
 
 #define BLINK_GPIO GPIO_NUM_15
 #define CAN_RX0 GPIO_NUM_2
@@ -59,13 +52,6 @@ void app_main(void) {
 //来自车辆的CAN总线0，接收报文，转发到CAN总线1
 static void twai_receive_task_0(void *arg) {
     twai_message_t msg;
-    twai_message_t twai_msg_0_447 = {
-        .identifier = 0x447,            // 消息ID, 本例中使用标准帧ID
-        .extd = 0,                      // 0: 标准帧 (11位ID), 1: 扩展帧 (29位ID)
-        .rtr = 0,                       // 0: 数据帧, 1: 远程帧
-        .data_length_code = 8,          // 数据长度，单位: 字节
-        // .ss = 0,                      // 默认0，自动重试
-    };
     uint8_t reboot_msg_fixed = 0x00;
     uint32_t alerts;
     while (1) {
@@ -82,28 +68,11 @@ static void twai_receive_task_0(void *arg) {
         //     continue;
         if (msg.extd != 0)
             continue;
+        // 忽略的消息ID
+        if (msg.identifier == 0x449 || msg.identifier == 0x444 || msg.identifier == 0x181 || msg.identifier == 0x244)
+            continue; 
         
-        if (msg.identifier == 0x449 || msg.identifier == 0x444 || msg.identifier == 0x181 || msg.identifier == 0x244) {
-            // ESP_LOGI(TAG, "Received message with ID 0x%lX, ignoring.", msg.identifier);
-            continue; // 忽略的消息
-        }
-        //不直接转发447，缓存
-        if (msg.identifier == 0x447 && msg.data_length_code == 8) {
-            // 在这里处理ID为0x447的消息
-            twai_msg_0_447.data[0] = msg.data[0]; // 将接收到的消息数据复制到新的消息中
-            twai_msg_0_447.data[1] = msg.data[1]; 
-            twai_msg_0_447.data[2] = msg.data[2];
-            twai_msg_0_447.data[3] = msg.data[3];
-            twai_msg_0_447.data[4] = msg.data[4];
-            twai_msg_0_447.data[5] = msg.data[5];
-            twai_msg_0_447.data[6] = msg.data[6];
-            twai_msg_0_447.data[7] = msg.data[7];
-            continue; // 忽略ID为0x447的消息
-        }
-        //在12D中转发447报文
-        if (msg.identifier == 0x12D) {
-            twai_transmit_v2(twai_bus_1, &twai_msg_0_447, pdMS_TO_TICKS(0));
-        }
+
         //倒车雷达报文
         if (msg.identifier == 0x1D0 && msg.data_length_code == 8) {
             // ESP_LOGI(TAG, "Received message with ID 0x1D0, processing.");
@@ -112,8 +81,8 @@ static void twai_receive_task_0(void *arg) {
         }
         //方控按钮报文
         if (msg.identifier == 0x4A8 && msg.data_length_code == 8) {
-            ESP_LOGI(TAG, "Received message with ID 0x4A8, processing.");
             // 在这里处理ID为0x4A8的消息
+            ESP_LOGI(TAG, "Received message with ID 0x4A8, processing.");
             if (msg.data[0] == 0x01) {
                 if (msg.data[1] == 0x16) { //长按影像按钮，发送旋转报文
                     //TODO: 发送旋转报文
