@@ -87,15 +87,15 @@ static void twai_receive_task_0(void *arg) {
                 if (msg.data[1] == 0x16) { //长按影像按钮，发送旋转报文
                     //TODO: 发送旋转报文
                     ESP_LOGI(TAG, "Send range message , processing.");
-                    msg.identifier = 0x4F5; // 修改ID为0x4E9
+                    msg.identifier = 0x4A8; // 修改ID为0x4E9
                     msg.data[0] = 0x01; 
-                    msg.data[1] = 0x15; 
+                    msg.data[1] = 0x25; 
                     msg.data[2] = 0x00; 
-                    msg.data[3] = 0x01; 
+                    msg.data[3] = 0x00; 
                     msg.data[4] = 0x00; 
                     msg.data[5] = 0x00; 
                     msg.data[6] = 0x00; 
-                    msg.data[7] = 0x55; 
+                    msg.data[7] = 0x00; 
                 } else
                 if (msg.data[1] == 0x11) { //长按模式按钮，发送重启报文
                     ESP_LOGI(TAG, "Send reboot message , processing.");
