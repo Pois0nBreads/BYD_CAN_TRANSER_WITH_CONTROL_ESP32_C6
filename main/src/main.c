@@ -20,9 +20,18 @@
 
 static twai_handle_t twai_bus_0;
 static twai_handle_t twai_bus_1;
+static twai_message_t media_static_msg = {
+    .extd = 0, // 标准帧
+    .rtr = 0, // 数据帧
+    .identifier = 0x3DE, // 多功能方控状态报文ID
+    .data_length_code = 8,
+    .data = {0x03, 0x55, 0x01, 0x01, 0x00, 0x00, 0x00, 0x55}, // 多功能方控状态报文数据
+};
+static bool ig2 = false;
 
 static void twai_receive_task_0(void *arg);
 static void twai_receive_task_1(void *arg);
+static void twai_send_media_static_task(void *arg);
 
 static esp_err_t initChip();
 static esp_err_t initTwai();
@@ -108,13 +117,41 @@ static void twai_receive_task_0(void *arg) {
                     msg.data[5] = 0x00; 
                     msg.data[6] = 0x00; 
                     msg.data[7] = reboot_msg_fixed++; 
+                } else
+                if (msg.data[1] == 0x10) { //短按模式按钮，屏蔽
+                    if (media_static_msg.data[2] == 0x03) {
+                        media_static_msg.data[2] = 0x01;
+                    } else {
+                        media_static_msg.data[2]++;
+                    }
+                    media_static_msg.data[2] = 0x01;
+                    twai_transmit_v2(twai_bus_0, &media_static_msg, pdMS_TO_TICKS(0));
+                    continue; // 不将短按模式按钮的消息发到屏幕
+                } else
+                if (media_static_msg.data[2] != 0x01) { //不处于多媒体控制模式时 
+                    if (msg.data[1] == 0x12 ||
+                        msg.data[1] == 0x13 ||
+                        msg.data[1] == 0x14)  {
+                        continue; //短按音量加减和静音按钮，屏蔽 
+                    }
                 }
-                if (msg.data[1] == 0x10)  //短按模式按钮，屏蔽
-                    continue; // 忽略短按模式按钮的消息
             }
         }
-        
+        // 启动报文
+        if (msg.identifier == 0x12D) {
+            ig2 = (msg.data[4] & 0x0C) == 0x0C; // 判断IG2是否为上电状态
+        }
         twai_transmit_v2(twai_bus_1, &msg, pdMS_TO_TICKS(0));
+    }
+    vTaskDelete(NULL);
+}
+
+//定时发送方控状态
+static void twai_send_media_static_task(void *arg) {
+    while (1) {
+        if (ig2)
+            twai_transmit_v2(twai_bus_0, &media_static_msg, pdMS_TO_TICKS(0));
+        vTaskDelay(pdMS_TO_TICKS(1000)); // 每秒发送一次
     }
     vTaskDelete(NULL);
 }
@@ -232,6 +269,7 @@ static esp_err_t initTwai() {
     ESP_LOGI(TAG, "TWAI 1 Driver started\n");
 
     xTaskCreatePinnedToCore(twai_receive_task_0, "TWAI_rx_0", 4096, NULL, 8, NULL, tskNO_AFFINITY); 
+    xTaskCreatePinnedToCore(twai_send_media_static_task, "TWAI_tx_0", 4096, NULL, 8, NULL, tskNO_AFFINITY);
     xTaskCreatePinnedToCore(twai_receive_task_1, "TWAI_rx_1", 4096, NULL, 8, NULL, tskNO_AFFINITY); 
     return ESP_OK;
 }
