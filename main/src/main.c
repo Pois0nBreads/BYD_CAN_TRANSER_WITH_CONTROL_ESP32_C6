@@ -18,6 +18,19 @@
 #define CAN_TX1 GPIO_NUM_5
 #define TAG "MAIN"
 
+#define MEDIA_MODE 0x01
+#define TEMP_FAN_MODE 0x02
+#define AC_CONTROL_MODE 0x03
+
+#define BYD_AC_CONTROL_1_CAN_ID  0x4ED //空调控制 {内外循环, 空调模式, 温度加减}
+#define BYD_AC_CONTROL_2_CAN_ID  0x1DE //空调控制 {压缩机控制, 风向控制, 风速控制}
+#define BYD_AC_STATUS_CAN_ID     0x13B //空调状态
+
+#define BUTTON_UP       0x07
+#define BUTTON_DOWN     0x0A
+#define BUTTON_PLUS     0x01
+#define BUTTON_MINUS    0x04
+
 static twai_handle_t twai_bus_0;
 static twai_handle_t twai_bus_1;
 static twai_message_t media_static_msg = {
@@ -25,16 +38,146 @@ static twai_message_t media_static_msg = {
     .rtr = 0, // 数据帧
     .identifier = 0x3DE, // 多功能方控状态报文ID
     .data_length_code = 8,
-    .data = {0x03, 0x55, 0x01, 0x01, 0x00, 0x00, 0x00, 0x55}, // 多功能方控状态报文数据
+    .data = {0x03, 0x55, MEDIA_MODE, 0x01, 0x00, 0x00, 0x00, 0x55}, // 多功能方控状态报文数据
 };
-static bool ig2 = false;
+static bool ig2 = false; //车辆是否启动
 
 static void twai_receive_task_0(void *arg);
 static void twai_receive_task_1(void *arg);
 static void twai_send_media_static_task(void *arg);
 
+#define BYD_AC_CONTROL_CLOSE            0x01 //自动空调关闭命令
+#define BYD_AC_CONTROL_AUTO             0x02 //自动空调自动命令
+#define BYD_AC_CONTROL_FRONT_DEFROSTER  0x03 //自动空调除霜命令
+#define BYD_AC_CONTROL_VENTILATE        0x04 //自动空调通风命令
+
+static uint8_t hex2 = 0x55;     //0xAA
+static uint8_t fan_speed = 0;   //当前风速
+
+static esp_err_t byd_ac_frame_send(uint32_t id, uint8_t *data);
+static void changeHex2(void);
+static void byd_can_ac_left_temp_up(void);
+static void byd_can_ac_left_temp_down(void);
+static void byd_can_ac_fan_speed_up(void);
+static void byd_can_ac_fan_speed_down(void);
+static void byd_can_ac_control_mode(uint8_t mode);
+
 static esp_err_t initChip();
 static esp_err_t initTwai();
+
+//发送空调控制报文
+static esp_err_t byd_ac_frame_send(uint32_t id, uint8_t *data) {
+    if (!ig2)
+        return ESP_OK;
+
+    twai_message_t message = {
+        .identifier = id,            // 消息ID, 本例中使用标准帧ID
+        .extd = 0,                      // 0: 标准帧 (11位ID), 1: 扩展帧 (29位ID)
+        .rtr = 0,                       // 0: 数据帧, 1: 远程帧
+        .data_length_code = 8,          // 数据长度，单位: 字节
+        // .ss = 0,                      // 默认0，自动重试
+    };
+    memcpy(message.data, data, 8);
+    return twai_transmit_v2(twai_bus_0, &message, pdMS_TO_TICKS(0));
+}
+
+static void changeHex2(void) {
+    if (hex2 == 0x55)
+        hex2 = 0xAA;
+    else
+        hex2 = 0x55;
+}
+
+//左区温度加 需要交替Hex2 BYD_AC_CONTROL_1_CAN_ID
+static void byd_can_ac_left_temp_up(void) {
+    changeHex2();
+    uint8_t data[8] = {
+        0xFF, 0x09, hex2, 0xFF, 
+        0xFF, 0xFF, 0xFF, 0x00,
+    };
+    ESP_LOGI(TAG, "Sending left temp up command");
+    byd_ac_frame_send(BYD_AC_CONTROL_1_CAN_ID, data);
+}
+
+//左区温度减 需要交替Hex2 BYD_AC_CONTROL_1_CAN_ID
+static void byd_can_ac_left_temp_down(void) {
+    changeHex2();
+    uint8_t data[8] = {
+        0xFF, 0x0A, hex2, 0xFF,
+        0xFF, 0xFF, 0xFF, 0x00,
+    };
+    ESP_LOGI(TAG, "Sending left temp down command");
+    byd_ac_frame_send(BYD_AC_CONTROL_1_CAN_ID, data);
+}
+
+//0x1DE BYD_AC_CONTROL_2_CAN_ID
+//鼓风机风速加 BYD_AC_CONTROL_2_CAN_ID
+static void byd_can_ac_fan_speed_up() {
+    if (fan_speed == 0)
+        return;
+    uint8_t speed = fan_speed + 1;
+    if (speed > 7)
+        speed = 7;
+    uint8_t data[8] = {
+        (speed << 4) & 0xF0, 
+        0x00, 0x00, 0x00, 
+        0x00, 0x00, 0x00, 0x00, 
+    };
+    ESP_LOGI(TAG, "Sending fan speed up command");
+    byd_ac_frame_send(BYD_AC_CONTROL_2_CAN_ID, data);
+}
+
+//鼓风机风速减 BYD_AC_CONTROL_2_CAN_ID
+static void byd_can_ac_fan_speed_down() {
+    if (fan_speed == 0)
+        return;
+    uint8_t speed = fan_speed - 1;
+    if (speed < 1)
+        speed = 1;
+    uint8_t data[8] = {
+        (speed << 4) & 0xF0, 
+        0x00, 0x00, 0x00, 
+        0x00, 0x00, 0x00, 0x00, 
+    };
+    ESP_LOGI(TAG, "Sending fan speed down command");
+    byd_ac_frame_send(BYD_AC_CONTROL_2_CAN_ID, data);
+}
+
+//设置自动空调模式 需要交替Hex2 BYD_AC_CONTROL_1_CAN_ID & BYD_AC_CONTROL_2_CAN_ID
+static void byd_can_ac_control_mode(uint8_t mode) {
+    uint8_t data[8] = {
+        0xFF, 0x00, 0x00, 0xFF, 
+        0xFF, 0xFF, 0xFF, 0x00, 
+    };
+    switch (mode) {
+        case BYD_AC_CONTROL_CLOSE:
+            data[1] = 0X01;
+            break;
+        case BYD_AC_CONTROL_AUTO:
+            data[1] = 0X02;
+            break;
+        case BYD_AC_CONTROL_FRONT_DEFROSTER:
+            data[1] = 0X03;
+            break;
+        case BYD_AC_CONTROL_VENTILATE:
+            data[0] = 0X00;
+            data[1] = 0X00;
+            data[2] = 0X00;
+            data[3] = 0X00;
+            data[4] = 0X00;
+            data[5] = 0X00;
+            data[6] = 0X00;
+            data[7] = 0X04;
+            byd_ac_frame_send(BYD_AC_CONTROL_2_CAN_ID, data);
+            return;
+        default:
+            return;
+    }
+    changeHex2();
+    data[2] = hex2;
+    ESP_LOGI(TAG, "Sending AC control mode command: %d", mode);
+    byd_ac_frame_send(BYD_AC_CONTROL_1_CAN_ID, data);
+}
 
 void app_main(void) {
     ESP_LOGI(TAG, "Hello world!\n");
@@ -81,6 +224,13 @@ static void twai_receive_task_0(void *arg) {
         if (msg.identifier == 0x449 || msg.identifier == 0x444 || msg.identifier == 0x181 || msg.identifier == 0x244)
             continue; 
         
+        //获取总线上空调的FLAG信息
+        if (msg.identifier == BYD_AC_CONTROL_1_CAN_ID) {
+            hex2 = msg.data[2];
+        }
+        if (msg.identifier == BYD_AC_STATUS_CAN_ID) {
+            fan_speed = (msg.data[2] >> 4) & 0x0F; // 获取风速信息
+        }
 
         //倒车雷达报文
         if (msg.identifier == 0x1D0 && msg.data_length_code == 8) {
@@ -119,21 +269,63 @@ static void twai_receive_task_0(void *arg) {
                     msg.data[7] = reboot_msg_fixed++; 
                 } else
                 if (msg.data[1] == 0x10) { //短按模式按钮，屏蔽
-                    if (media_static_msg.data[2] == 0x03) {
-                        media_static_msg.data[2] = 0x01;
+                    if (ig2 == false) { //车辆启动状态下才处理按钮控制
+                        continue; //车辆未启动，屏蔽按钮控制
+                    }
+                    ESP_LOGI(TAG, "0x10 Button press detected, processing.");
+                    if (media_static_msg.data[2] >= AC_CONTROL_MODE) {
+                        media_static_msg.data[2] = MEDIA_MODE;
                     } else {
                         media_static_msg.data[2]++;
                     }
-                    media_static_msg.data[2] = 0x01;
+                    switch (media_static_msg.data[2]) {
+                        case AC_CONTROL_MODE:
+                            ESP_LOGI(TAG, "Switch to AC Control Mode");
+                            break;
+                        case TEMP_FAN_MODE:
+                            ESP_LOGI(TAG, "Switch to Temp Fan Mode");
+                            break;
+                        case MEDIA_MODE:
+                            ESP_LOGI(TAG, "Switch to Media Mode");
+                            break;
+                        default:
+                            break;
+                    }
                     twai_transmit_v2(twai_bus_0, &media_static_msg, pdMS_TO_TICKS(0));
                     continue; // 不将短按模式按钮的消息发到屏幕
                 } else
-                if (media_static_msg.data[2] != 0x01) { //不处于多媒体控制模式时 
-                    if (msg.data[1] == 0x12 ||
-                        msg.data[1] == 0x13 ||
-                        msg.data[1] == 0x14)  {
-                        continue; //短按音量加减和静音按钮，屏蔽 
+                //不处于多媒体控制模式时 并且按下上下加减任意按钮
+                if (media_static_msg.data[2] != MEDIA_MODE && 
+                    (msg.data[1] == BUTTON_UP ||
+                    msg.data[1] == BUTTON_DOWN ||
+                    msg.data[1] == BUTTON_PLUS ||
+                    msg.data[1] == BUTTON_MINUS)) { 
+                    if (!ig2) { //车辆启动状态下才处理空调控制
+                        continue; //车辆未启动，屏蔽空调控制
                     }
+                    if (msg.data[1] == BUTTON_UP) { //短按上按钮
+                        if (media_static_msg.data[2] == TEMP_FAN_MODE)
+                            byd_can_ac_left_temp_up();
+                        else if (media_static_msg.data[2] == AC_CONTROL_MODE)
+                            byd_can_ac_control_mode(BYD_AC_CONTROL_AUTO);
+                    } else if (msg.data[1] == BUTTON_DOWN) { //短按下按钮
+                        if (media_static_msg.data[2] == TEMP_FAN_MODE)
+                            byd_can_ac_left_temp_down();
+                        else if (media_static_msg.data[2] == AC_CONTROL_MODE)
+                            byd_can_ac_control_mode(BYD_AC_CONTROL_CLOSE);
+                    } else if (msg.data[1] == BUTTON_PLUS) { //短按右按钮
+                        if (media_static_msg.data[2] == TEMP_FAN_MODE)
+                            byd_can_ac_fan_speed_up();
+                        else if (media_static_msg.data[2] == AC_CONTROL_MODE)
+                            byd_can_ac_control_mode(BYD_AC_CONTROL_FRONT_DEFROSTER);
+                    } else if (msg.data[1] == BUTTON_MINUS) { //短按左按钮
+                        if (media_static_msg.data[2] == TEMP_FAN_MODE)
+                            byd_can_ac_fan_speed_down();
+                        else if (media_static_msg.data[2] == AC_CONTROL_MODE)
+                            byd_can_ac_control_mode(BYD_AC_CONTROL_VENTILATE);
+                    }
+                    continue; //短按音量加减和静音按钮，屏蔽 
+                } else
                 }
             }
         }
