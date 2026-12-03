@@ -26,10 +26,21 @@
 #define BYD_AC_CONTROL_2_CAN_ID  0x1DE //空调控制 {压缩机控制, 风向控制, 风速控制}
 #define BYD_AC_STATUS_CAN_ID     0x13B //空调状态
 
-#define BUTTON_UP       0x07
-#define BUTTON_DOWN     0x0A
-#define BUTTON_PLUS     0x01
-#define BUTTON_MINUS    0x04
+#define BUTTON_UP           0x07    //短按上按钮
+#define BUTTON_DOWN         0x0A    //短按下按钮
+#define BUTTON_UP_LONG      0x08    //长按上按钮
+#define BUTTON_DOWN_LONG    0x0B    //长按下按钮
+#define BUTTON_PLUS         0x01    //短按加按钮
+#define BUTTON_MINUS        0x04    //短按减按钮
+
+#define BUTTON_LEFT             0x18    //短按左按钮
+#define BUTTON_RIGHT            0x1B    //短按右按钮
+#define BUTTON_FRONT            0x1E    //短按前按钮
+#define BUTTON_BACK             0x21    //短按后按钮
+#define BUTTON_LEFT_LONG        0x19    //长按左按钮
+#define BUTTON_RIGHT_LONG       0x1C    //长按右按钮
+#define BUTTON_FRONT_LONG       0x1F    //长按前按钮
+#define BUTTON_BACK_LONG        0x22    //长按后按钮
 
 static twai_handle_t twai_bus_0;
 static twai_handle_t twai_bus_1;
@@ -51,8 +62,12 @@ static void twai_send_media_static_task(void *arg);
 #define BYD_AC_CONTROL_FRONT_DEFROSTER  0x03 //自动空调除霜命令
 #define BYD_AC_CONTROL_VENTILATE        0x04 //自动空调通风命令
 
+#define BYD_AC_INTERNAL_CIRCULATION     0x02 //内循环标记
+#define BYD_AC_EXTERNAL_CIRCULATION     0x01 //外循环标记
+
 static uint8_t hex2 = 0x55;     //0xAA
 static uint8_t fan_speed = 0;   //当前风速
+static uint8_t cycle_mode = BYD_AC_INTERNAL_CIRCULATION;    //内循环状态
 
 static esp_err_t byd_ac_frame_send(uint32_t id, uint8_t *data);
 static void changeHex2(void);
@@ -61,6 +76,8 @@ static void byd_can_ac_left_temp_down(void);
 static void byd_can_ac_fan_speed_up(void);
 static void byd_can_ac_fan_speed_down(void);
 static void byd_can_ac_control_mode(uint8_t mode);
+static void byd_can_ac_internal_cycle_mode(void);
+static void byd_can_ac_external_cycle_mode(void);
 
 static esp_err_t initChip();
 static esp_err_t initTwai();
@@ -141,6 +158,30 @@ static void byd_can_ac_fan_speed_down() {
     };
     ESP_LOGI(TAG, "Sending fan speed down command");
     byd_ac_frame_send(BYD_AC_CONTROL_2_CAN_ID, data);
+}
+
+//设置内循环 BYD_AC_CONTROL_1_CAN_ID
+static void byd_can_ac_internal_cycle_mode(void) {
+    if (cycle_mode == BYD_AC_INTERNAL_CIRCULATION)
+        return;
+    changeHex2();
+    uint8_t data[8] = {
+        0xFF, 0x23, hex2, 0xFF, 
+        0xFF, 0xFF, 0xFF, 0x00, 
+    };
+    byd_ac_frame_send(BYD_AC_CONTROL_1_CAN_ID, data);
+}
+
+//设置外循环 BYD_AC_CONTROL_1_CAN_ID
+static void byd_can_ac_external_cycle_mode(void) {
+    if (cycle_mode == BYD_AC_EXTERNAL_CIRCULATION)
+        return;
+    changeHex2();
+    uint8_t data[8] = {
+        0xFF, 0x23, hex2, 0xFF, 
+        0xFF, 0xFF, 0xFF, 0x00, 
+    };
+    byd_ac_frame_send(BYD_AC_CONTROL_1_CAN_ID, data);
 }
 
 //设置自动空调模式 需要交替Hex2 BYD_AC_CONTROL_1_CAN_ID & BYD_AC_CONTROL_2_CAN_ID
@@ -229,6 +270,7 @@ static void twai_receive_task_0(void *arg) {
             hex2 = msg.data[2];
         }
         if (msg.identifier == BYD_AC_STATUS_CAN_ID) {
+            cycle_mode = (msg.data[1] >> 4) & 0x03; // 获取内外循环信息
             fan_speed = (msg.data[2] >> 4) & 0x0F; // 获取风速信息
         }
 
@@ -326,6 +368,15 @@ static void twai_receive_task_0(void *arg) {
                     }
                     continue; //短按音量加减和静音按钮，屏蔽 
                 } else
+                if (msg.data[1] == BUTTON_LEFT_LONG) {
+                    if (ig2)
+                        byd_can_ac_internal_cycle_mode();
+                    continue; //屏蔽 
+                } else
+                if (msg.data[1] == BUTTON_RIGHT_LONG) {
+                    if (ig2)
+                        byd_can_ac_external_cycle_mode();
+                    continue; //屏蔽 
                 }
             }
         }
